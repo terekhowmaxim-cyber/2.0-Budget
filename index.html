@@ -63,6 +63,12 @@ html{-webkit-text-size-adjust:100%;min-height:100%;background:var(--bg);overflow
 body{min-height:100%;color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',sans-serif;overflow-x:hidden}
 #app{max-width:430px;margin:0 auto}
+#toast{position:fixed;left:50%;top:calc(var(--si) + 10px);transform:translate(-50%,-140%);z-index:60;pointer-events:none;
+  background:var(--card2);color:var(--text);font-size:13px;font-weight:600;padding:9px 16px;border-radius:999px;
+  box-shadow:0 6px 24px rgba(0,0,0,.35);opacity:0;transition:transform .25s ease,opacity .25s ease;white-space:nowrap}
+#toast.show{transform:translate(-50%,0);opacity:1}
+.cpy{display:flex;align-items:center;gap:8px;background:var(--card2);border-radius:12px;padding:8px 10px;margin-top:6px;font-size:11px}
+.cpy code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft2)}
 .page{padding:0 16px 120px}
 .phdr{display:flex;align-items:center;gap:12px;padding:calc(20px + var(--si)) 16px 14px}
 .phdr h1{font-size:20px;font-weight:800;flex:1}
@@ -465,6 +471,7 @@ function curMonthKey(){var d=nowD();return monthKey(d.getFullYear(),d.getMonth()
 var txs,cats,goals,closures,rates,ratesDate,ratesSrc,dispCur,lastGoalId,catRules,defCur;
 var recs,recSkip,monoDel,csvDel,csvMaps;
 var monoToken,monoAccId,monoAccCur,monoClientName,monoSkipXfer,monoFrom,monoTo;
+var monoAuto,monoAutoSt,apToken,apRepo,apCfg,apDone,apSt;
 function loadState(){
   txs=lsJSON('bgt-t',[],isArr);
   cats=lsJSON('bgt-c',[],isArr);
@@ -492,6 +499,14 @@ function loadState(){
   monoSkipXfer=lsGet('bgt-mono-skipxfer')!=='0';
   monoFrom=lsGet('bgt-mono-from')||daysAgoStr(30);
   monoTo=lsGet('bgt-mono-to')||todayStr();
+  // auto import: on unless switched off (new keys, nothing old is touched)
+  monoAuto=lsGet('bgt-mono-auto')!=='0';
+  monoAutoSt=jparse(lsGet('bgt-mono-auto-st'),{});if(!isObj(monoAutoSt))monoAutoSt={};
+  apToken=lsGet('bgt-ap-token')||'';
+  apRepo=lsGet('bgt-ap-repo')||'';
+  apCfg=jparse(lsGet('bgt-ap-cfg'),{});if(!isObj(apCfg))apCfg={};
+  apDone=lsJSON('bgt-ap-done',[],isArr);
+  apSt=jparse(lsGet('bgt-ap-st'),{});if(!isObj(apSt))apSt={};
   loadTheme();
   loadML();
 }
@@ -507,7 +522,7 @@ function sv(){
   wr('bgt-lg',lastGoalId);
 }
 // another tab (or the old app left open) changed the data: reload it before this tab saves over it
-var SYNC_KEYS=['bgt-t','bgt-c','bgt-g','bgt-cl','bgt-rt','bgt-rules','bgt-rec','bgt-rec-skip','bgt-mono-del','bgt-csv-del','bgt-mlogic','bgt-mroll'];
+var SYNC_KEYS=['bgt-t','bgt-c','bgt-g','bgt-cl','bgt-rt','bgt-rules','bgt-rec','bgt-rec-skip','bgt-mono-del','bgt-csv-del','bgt-mlogic','bgt-mroll','bgt-ap-done'];
 function syncFromStorage(){
   if(!SYNC_KEYS.some(function(k){return(k in lastW)&&lsGet(k)!==lastW[k]}))return false;
   loadState();
@@ -959,6 +974,13 @@ function delStart(){
 
 // ─── Backup ───────────────────────────────────────────────
 var backupMsg='',impPreview=null;
+// processed Apple Pay entries only ever grow, so a restore can never bring one back twice
+function apMergeDone(list){
+  if(!isArr(list))return;
+  var have={},ch=false;apDone.forEach(function(x){have[x]=1});
+  list.forEach(function(x){if(typeof x==='string'&&!have[x]){apDone.push(x);have[x]=1;ch=true}});
+  if(ch)wr('bgt-ap-done',JSON.stringify(apDone));
+}
 function exportPayload(){
   return{v:3,exportedAt:new Date().toISOString(),
     txs:txs,cats:cats,goals:goals,closures:closures,rates:rates,
@@ -966,7 +988,7 @@ function exportPayload(){
     lastGoalId:lastGoalId,defCur:defCur,rec:recs,recSkip:recSkip,
     monoDel:monoDel,csvDel:csvDel,csvMaps:csvMaps,
     monoAcc:monoAccId,monoAccCur:monoAccCur,monoFrom:monoFrom,monoTo:monoTo,
-    monoSkipXfer:monoSkipXfer,legacyRate:lsGet('bgt-r'),
+    monoSkipXfer:monoSkipXfer,legacyRate:lsGet('bgt-r'),apDone:apDone,
     theme:theme,mlogic:mlc,mroll:mroll};
 }
 function backupDone(msg){lsSet('bgt-lastbak',String(Date.now()));backupMsg=msg;render()}
@@ -1039,6 +1061,7 @@ function impReplace(skipConfirm){
   recs=isArr(d.rec)?d.rec:[];recSkip=isObj(d.recSkip)?d.recSkip:{};
   monoDel=isArr(d.monoDel)?d.monoDel:[];csvDel=isArr(d.csvDel)?d.csvDel:[];
   if(isObj(d.csvMaps))csvMaps=d.csvMaps;
+  apMergeDone(d.apDone);
   if(d.monoAccCur&&!monoAccCur)monoAccCur=d.monoAccCur;
   var legacy=isObj(d.rates)?0:(parseFloat(d.legacyRate)||0);
   txs.forEach(function(t){fixTx(t,legacy,d.monoAccCur||monoAccCur)});
@@ -1060,8 +1083,9 @@ function impMerge(){
   if(!impPreview)return;
   try{makeSnapshot()}catch(e){}
   var d=impPreview.d,legacy=isObj(d.rates)?0:(parseFloat(d.legacyRate)||0);
-  var ids={},monos={},csvk={},deleted={},autos={};
-  txs.forEach(function(t){ids[t.id]=1;if(t.monoId!=null)monos[String(t.monoId)]=1;if(t.csvKey)csvk[t.csvKey]=1;if(t.auto&&t.month)autos[t.auto+'|'+t.month]=1});
+  var ids={},monos={},csvk={},deleted={},autos={},aps={};
+  txs.forEach(function(t){ids[t.id]=1;if(t.monoId!=null)monos[String(t.monoId)]=1;if(t.csvKey)csvk[t.csvKey]=1;if(t.auto&&t.month)autos[t.auto+'|'+t.month]=1;if(t.apId)aps[t.apId]=1});
+  apMergeDone(d.apDone);
   monoDel.forEach(function(x){deleted['m'+x]=1});csvDel.forEach(function(x){deleted['c'+x]=1});
   var added=0;
   d.txs.forEach(function(t0){
@@ -1069,6 +1093,7 @@ function impMerge(){
     if(t0.id!=null&&ids[t0.id])return;
     if(t0.monoId!=null&&(monos[String(t0.monoId)]||deleted['m'+t0.monoId]))return;
     if(t0.csvKey&&(csvk[t0.csvKey]||deleted['c'+t0.csvKey]))return;
+    if(t0.apId&&aps[t0.apId])return;
     // one month never gets two automatic rollover rows
     if(t0.auto&&t0.month&&autos[t0.auto+'|'+t0.month])return;
     var t=JSON.parse(JSON.stringify(t0));
@@ -1076,6 +1101,7 @@ function impMerge(){
     txs.push(t);ids[t.id]=1;
     if(t.monoId!=null)monos[String(t.monoId)]=1;
     if(t.csvKey)csvk[t.csvKey]=1;
+    if(t.apId)aps[t.apId]=1;
     if(t.auto&&t.month)autos[t.auto+'|'+t.month]=1;
     added++;
   });
@@ -1621,13 +1647,16 @@ function monoSelectAcc(id){
   var acc=monoAccounts.find(function(a){return a.id===id});
   var c=acc?monoCurStrict(acc.currencyCode):'';
   if(acc&&!c){monoMsg='Валюта этого счёта не поддерживается.';render();return}
+  if(monoAutoSt.acc&&monoAutoSt.acc!==id)monoAutoReset();
   monoAccId=id;lsSet('bgt-mono-acc',id);
   if(c){monoAccCur=c;lsSet('bgt-mono-acccur',c);monoRecheck()}
-  monoMsg='Счёт подключен. Нажмите «Импортировать».';render();
+  monoMsg=monoAuto?'Счёт подключен. Новые операции будут подтягиваться сами при открытии приложения.':'Счёт подключен. Нажмите «Импортировать».';render();
+  autoKick();
 }
 function monoDisconnect(){
   if(!confirm('Отключить Monobank? Импортированные операции останутся.'))return;
-  monoToken='';monoAccId='';monoAccounts=[];monoMsg='';monoAccCur='';
+  monoToken='';monoAccId='';monoAccounts=[];monoMsg='';monoAccCur='';monoAutoErr='';
+  monoAutoReset();
   lsDel('bgt-mono-token');lsDel('bgt-mono-acc');lsDel('bgt-mono-acccur');render();
 }
 function monoToggleXfer(){monoSkipXfer=!monoSkipXfer;lsSet('bgt-mono-skipxfer',monoSkipXfer?'1':'0');render()}
@@ -1663,9 +1692,9 @@ function monoChunks(fromStr,toStr){
   return out;
 }
 // statement amounts are in the account currency, so we need to know it before importing
-function monoEnsureInfo(){
+function monoEnsureInfo(quiet){
   if(monoAccCur)return Promise.resolve();
-  monoMsg='Уточняю валюту счёта...';render();
+  if(!quiet){monoMsg='Уточняю валюту счёта...';render()}
   return fetchWithTimeout('https://api.monobank.ua/personal/client-info',20000,{'X-Token':monoToken})
   .then(function(r){
     if(r.status===429)throw new Error('лимит запросов Monobank, попробуйте через минуту');
@@ -1713,16 +1742,46 @@ function monoImport(){
   if(!monoFrom||!monoTo){monoMsg='Укажите период';render();return}
   if(monoFrom>monoTo){monoMsg='Дата «с» позже даты «по»';render();return}
   if(monoTo>todayStr()){monoMsg='Дата «по» не может быть в будущем';render();return}
+  if(monoAutoBusy){monoMsg='Идёт автоматическая загрузка, повторите через минуту.';render();return}
   var chunks=monoChunks(monoFrom,monoTo);
   monoBusy=true;monoCancel=false;render();
   return monoEnsureInfo().then(function(){
-    var seen={};
-    txs.forEach(function(t){if(t.monoId!=null)seen[String(t.monoId)]=1});
-    monoDel.forEach(function(x){seen[String(x)]=1});
-    return runMonoChunk(chunks,0,{added:0,dup:0,xfer:0,seen:seen});
+    var st={added:0,dup:0,xfer:0,seen:monoSeen()};
+    // the previous statement request (also an automatic one) was less than a minute ago: wait it out instead of a 429
+    var rem=Math.ceil((monoPauseSec*1000-(Date.now()-monoLastReqNow()))/1000);
+    if(rem>0){monoWait(Math.min(rem,monoPauseSec),chunks,0,st);return}
+    return runMonoChunk(chunks,0,st);
   },function(e){
     monoBusy=false;monoCancel=false;
     monoMsg='Ошибка: '+(e&&e.message||e)+'.';render();
+  });
+}
+// one statement page into rows; shared by the manual and the automatic import
+function monoSeen(){
+  var seen={};
+  txs.forEach(function(t){if(t.monoId!=null)seen[String(t.monoId)]=1});
+  monoDel.forEach(function(x){seen[String(x)]=1});
+  return seen;
+}
+function monoAddItems(arr,st){
+  arr.forEach(function(it){
+    if(!it||it.id==null)return;
+    var mid=String(it.id);
+    if(st.seen[mid]){st.dup++;return}
+    if(monoSkipXfer&&isOwnTransfer(it)){st.xfer++;return}
+    st.seen[mid]=1;
+    var isExp=it.amount<0;
+    // amount is in the ACCOUNT currency (kopecks); currencyCode is the operation currency
+    var row={id:uid(),monoId:it.id,monoV:3,
+      type:isExp?'expense':'income',amount:Math.abs(it.amount)/100,
+      currency:monoAccCur,rate:rateOf(monoAccCur),
+      catId:isExp?matchCat(it.description):'',note:it.description||'',date:dstr(new Date(it.time*1000))};
+    var opCur=monoCurStrict(it.currencyCode);
+    if(opCur!==monoAccCur&&it.operationAmount!=null){
+      row.opAmount=Math.abs(it.operationAmount)/100;row.opCurrency=opCur||String(it.currencyCode);
+    }
+    txs.unshift(row);
+    st.added++;
   });
 }
 function runMonoChunk(chunks,i,st){
@@ -1733,6 +1792,7 @@ function runMonoChunk(chunks,i,st){
     : 'Загрузка операций...';
   render();
   var c=chunks[i];
+  monoStamp();
   return fetchWithTimeout('https://api.monobank.ua/personal/statement/'+monoAccId+'/'+c.from+'/'+c.to,20000,
     {'X-Token':monoToken})
   .then(function(r){
@@ -1742,24 +1802,9 @@ function runMonoChunk(chunks,i,st){
   })
   .then(function(arr){
     if(!Array.isArray(arr))throw new Error('неожиданный ответ');
-    arr.forEach(function(it){
-      var mid=String(it.id);
-      if(st.seen[mid]){st.dup++;return}
-      if(monoSkipXfer&&isOwnTransfer(it)){st.xfer++;return}
-      st.seen[mid]=1;
-      var isExp=it.amount<0;
-      // amount is in the ACCOUNT currency (kopecks); currencyCode is the operation currency
-      var row={id:uid(),monoId:it.id,monoV:3,
-        type:isExp?'expense':'income',amount:Math.abs(it.amount)/100,
-        currency:monoAccCur,rate:rateOf(monoAccCur),
-        catId:isExp?matchCat(it.description):'',note:it.description||'',date:dstr(new Date(it.time*1000))};
-      var opCur=monoCurStrict(it.currencyCode);
-      if(opCur!==monoAccCur&&it.operationAmount!=null){
-        row.opAmount=Math.abs(it.operationAmount)/100;row.opCurrency=opCur||String(it.currencyCode);
-      }
-      txs.unshift(row);
-      st.added++;
-    });
+    // another tab (or its auto import) may have added rows during the pause: reload, never count twice
+    if(syncFromStorage()){var s2=monoSeen();for(var k in s2)st.seen[k]=1}
+    monoAddItems(arr,st);
     sv();
     if(i+1>=chunks.length){monoFinish(st,'');return}
     monoWait(monoPauseSec,chunks,i+1,st);
@@ -1776,6 +1821,410 @@ function monoWait(sec,chunks,next,st){
   monoMsg='Пауза '+sec+' сек. Monobank разрешает один запрос в минуту. Загружено '+st.added+' операций.';
   render();
   setTimeout(function(){monoWait(sec-1,chunks,next,st)},1000);
+}
+// ─── Auto import: Monobank + Apple Pay relay ──────────────
+// Runs on open, on return to the app and every few minutes while it is open.
+// Everything here only ADDS rows; ids are checked against existing and deleted rows first.
+var AUTO_EVERY_MS=3*60*1000;
+var MONO_WIN=2682000-60;   // Monobank serves at most 31 days + 1 hour per request; a minute of margin
+var MONO_OVERLAP=86400;    // every run re-reads the last day, so late posted ops are caught; ids keep it duplicate free
+var MONO_PAGE=500;         // a full page of 500 means there may be older ops in the same window
+var MONO_GAP_MAX=31*86400; // the "catch up?" card reaches back at most one statement window
+var monoLastReq=0,monoAutoBusy=false,monoAutoErr='';
+var monoGap=null,monoLastJob='';   // preview of the gap before auto import started (memory only)
+var autoTimer=null,autoDue=0,autoOn=false;
+function monoStamp(){monoLastReq=Date.now();lsSet('bgt-mono-lastreq',String(monoLastReq))}
+// another tab may have asked Monobank too
+function monoLastReqNow(){var s=+lsGet('bgt-mono-lastreq')||0;if(s>monoLastReq)monoLastReq=s;return monoLastReq}
+function monoAutoActive(){return !!(monoAuto&&monoToken&&monoAccId)}
+function monoAutoSave(){
+  // an answer to the gap card given in another tab is never undone by this tab's older copy
+  var cur=jparse(lsGet('bgt-mono-auto-st'),null),g=monoAutoSt.gap;
+  if(g&&!g.done&&isObj(cur)&&cur.gap&&cur.gap.done&&cur.gap.from===g.from&&cur.gap.to===g.to)monoAutoSt.gap=cur.gap;
+  return lsSet('bgt-mono-auto-st',JSON.stringify(monoAutoSt));
+}
+// another tab may have moved the progress on
+function monoAutoLoad(){var o=jparse(lsGet('bgt-mono-auto-st'),{});monoAutoSt=isObj(o)?o:{}}
+function monoAutoReset(){monoAutoSt={};monoGap=null;lsDel('bgt-mono-auto-st')}
+function monoToggleAuto(){
+  monoAuto=!monoAuto;lsSet('bgt-mono-auto',monoAuto?'1':'0');monoAutoErr='';
+  // switched back on: starts fresh from now, the time it was off is offered on the card, never pulled silently
+  if(monoAuto)monoAutoReset();
+  render();
+  if(monoAuto)autoKick();
+}
+// First run for this account: auto import starts NOW. Anything older may already have been typed in
+// by hand, so the gap since the newest imported Monobank day is only offered on a card.
+function monoAutoBegin(nowS){
+  var latest='';
+  txs.forEach(function(t){if(t&&t.monoId!=null&&String(t.date||'')>latest)latest=String(t.date)});
+  monoAutoSt={acc:monoAccId,start:nowS,to:nowS};
+  if(latest){
+    var p=latest.split('-').map(Number);
+    var gf=Math.floor(new Date(p[0],p[1]-1,p[2]).getTime()/1000);
+    if(isFinite(gf)){
+      gf=Math.max(gf,nowS-MONO_GAP_MAX);
+      if(gf<nowS-60)monoAutoSt.gap={from:gf,to:nowS,capped:gf===nowS-MONO_GAP_MAX};
+    }
+  }
+  monoGap=null;
+  monoAutoSave();
+}
+function monoGapKey(g){return g?monoAccId+'|'+g.from+'|'+g.to:''}
+function monoGapPending(){var g=monoAutoSt&&monoAutoSt.gap;return !!(g&&!g.done&&monoAutoSt.acc===monoAccId)}
+function monoGapReady(){return monoGapPending()&&!!(monoGap&&monoGap.key===monoGapKey(monoAutoSt.gap)&&monoGap.ready)}
+// ops from the preview that would really be added right now
+function monoGapNew(){
+  if(!monoGapReady())return [];
+  var g=monoAutoSt.gap,seen=monoSeen();
+  return monoGap.items.filter(function(it){
+    return it.time>=g.from&&it.time<g.to&&!seen[String(it.id)]&&!(monoSkipXfer&&isOwnTransfer(it));
+  });
+}
+function monoGapDone(how,n){
+  monoAutoLoad();
+  if(monoAutoSt.gap){monoAutoSt.gap.done=how;if(n!=null)monoAutoSt.gap.n=n;monoAutoSave()}
+  monoGap=null;
+}
+function monoGapImport(){
+  if(!monoGapReady())return;
+  var items=monoGap.items;
+  syncFromStorage();monoAutoLoad();
+  var g=monoAutoSt.gap;
+  if(!g||g.done){monoGap=null;render();return}
+  var st={added:0,dup:0,xfer:0,seen:monoSeen()},n0=txs.length;
+  monoAddItems(items.filter(function(it){return it.time>=g.from&&it.time<g.to}),st);
+  if(st.added){
+    sv();
+    if(lsGet('bgt-t')!==JSON.stringify(txs)){
+      txs=txs.slice(txs.length-n0);M=null;
+      monoAutoErr='не удалось сохранить, память заполнена';render();return;
+    }
+  }
+  monoGapDone('import',st.added);
+  if(st.added)toast('+'+st.added+' из Monobank');
+  render();
+}
+function monoGapSkip(){monoGapDone('skip');render()}
+function isFieldFocused(){
+  var a=document.activeElement;
+  return !!(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+}
+// refresh only pages without a form, so an import never wipes what the user is typing
+function autoRender(){
+  M=null;
+  if(isFieldFocused())return;
+  if(['main','summary','stats','settings'].indexOf(page)<0)return;
+  render();
+}
+var toastTimer=null;
+function toast(msg){
+  var el=document.getElementById('toast');
+  if(!el){
+    el=document.createElement('div');el.id='toast';el.setAttribute('role','status');el.setAttribute('aria-live','polite');
+    document.body.appendChild(el);
+  }
+  el.textContent=msg;el.className='show';
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(function(){el.className=''},3200);
+}
+function hhmm(ms){
+  if(!ms)return '';
+  var d=new Date(ms),t=pad2(d.getHours())+':'+pad2(d.getMinutes());
+  return dstr(d)===dstr(new Date())?t:fd(dstr(d))+' '+t;
+}
+function monoAutoFail(msg){monoAutoErr=msg;autoRender()}
+// one page of the gap preview: kept in memory only, nothing is added until the user says so
+function monoGapPage(arr,from,to,gk){
+  monoAutoBusy=false;monoAutoErr='';
+  if(!monoGap||monoGap.key!==gk)return 0;
+  var have={};monoGap.items.forEach(function(it){have[String(it.id)]=1});
+  arr.forEach(function(it){if(it&&it.id!=null&&!have[String(it.id)]){have[String(it.id)]=1;monoGap.items.push(it)}});
+  monoGap.pages++;
+  var minT=arr.reduce(function(a,it){return it&&it.time<a?it.time:a},to);
+  if(arr.length>=MONO_PAGE&&minT>from&&monoGap.pages<10){monoGap.to=minT;autoSchedule(monoPauseSec*1000+1000)}
+  else{
+    monoGap.ready=true;
+    // nothing new in the gap: no card at all
+    if(!monoGapNew().length)monoGapDone('empty',0);
+  }
+  autoRender();
+  return 0;
+}
+function monoAutoStep(){
+  if(!monoAutoActive()||monoBusy||monoAutoBusy)return Promise.resolve(false);
+  if(navigator.onLine===false){monoAutoFail('нет сети');return Promise.resolve(false)}
+  var wait=monoPauseSec*1000-(Date.now()-monoLastReqNow());
+  if(wait>0){autoSchedule(wait+1000);return Promise.resolve(false)}
+  var nowS=Math.floor(Date.now()/1000);
+  monoAutoLoad();
+  if(monoAutoSt.acc!==monoAccId||!(+monoAutoSt.to>0))monoAutoBegin(nowS);
+  var cover=+monoAutoSt.to;
+  // never earlier than the moment auto import started: older ops are only offered on the card
+  var from=Math.max(+monoAutoSt.start||0,cover-MONO_OVERLAP,0);
+  var to=Math.min(nowS,from+MONO_WIN);
+  var pg=monoAutoSt.page;
+  if(pg&&pg.from===from&&pg.to>from&&pg.to<to)to=pg.to;
+  // the gap preview and the regular sync take turns, so neither can starve the other
+  var gapJob=monoGapPending()&&!monoGapReady()&&(monoLastJob!=='gap'||to-from<60);
+  if(!gapJob&&to-from<60){if(monoGapPending()&&!monoGapReady())autoSchedule(monoPauseSec*1000+1000);return Promise.resolve(0)}
+  if(gapJob){
+    var gk=monoGapKey(monoAutoSt.gap);
+    if(!monoGap||monoGap.key!==gk)monoGap={key:gk,items:[],to:monoAutoSt.gap.to,ready:false,pages:0};
+    from=monoAutoSt.gap.from;to=monoGap.to;
+  }
+  monoLastJob=gapJob?'gap':'main';
+  monoAutoBusy=true;
+  var ensure=monoAccCur?Promise.resolve():monoEnsureInfo(true);
+  var stamped=false;
+  return ensure.then(function(){
+    monoStamp();stamped=true;
+    return fetchWithTimeout('https://api.monobank.ua/personal/statement/'+monoAccId+'/'+from+'/'+to,20000,{'X-Token':monoToken});
+  }).then(function(r){
+    if(r.status===429)throw{auto:'Monobank просит подождать (лимит запросов), повторю позже',retry:1};
+    if(r.status===401||r.status===403)throw{auto:'токен Monobank не принят, подключите его заново'};
+    if(!r.ok)throw{auto:'Monobank ответил '+r.status+', повторю позже',retry:1};
+    return r.json();
+  }).then(function(arr){
+    if(!Array.isArray(arr))throw{auto:'неожиданный ответ Monobank',retry:1};
+    if(gapJob)return monoGapPage(arr,from,to,gk);
+    syncFromStorage(); // another tab may have changed the data meanwhile
+    var st={added:0,dup:0,xfer:0,seen:monoSeen()};
+    var n0=txs.length;
+    monoAddItems(arr,st);
+    if(st.added){
+      sv();
+      if(lsGet('bgt-t')!==JSON.stringify(txs)){
+        txs=txs.slice(txs.length-n0);M=null; // new rows were put at the front
+        throw{auto:'не удалось сохранить, память заполнена'};
+      }
+    }
+    var more=false;
+    if(arr.length>=MONO_PAGE){
+      // newest first: ask again for the part of the window older than this page
+      var minT=arr.reduce(function(a,it){return it&&it.time<a?it.time:a},to);
+      var nt=minT<to?minT:to-1;
+      if(nt>from){monoAutoSt.page={from:from,to:nt};more=true}
+      else{delete monoAutoSt.page;monoAutoSt.to=to}
+    }else{
+      delete monoAutoSt.page;monoAutoSt.to=to;
+      if(to<nowS-60)more=true; // still catching up a long gap, one window per minute
+    }
+    monoAutoSt.acc=monoAccId;monoAutoSt.at=Date.now();monoAutoSave();
+    monoAutoBusy=false;monoAutoErr='';
+    if(more||(monoGapPending()&&!monoGapReady()))autoSchedule(monoPauseSec*1000+1000);
+    if(st.added)toast('+'+st.added+' из Monobank');
+    autoRender();
+    return st.added;
+  }).catch(function(e){
+    monoAutoBusy=false;
+    var m=e&&e.auto?e.auto:(e&&e.name==='AbortError'?'Monobank не ответил, повторю позже':'нет связи с Monobank, повторю позже');
+    if(!stamped&&!(e&&e.auto))m='не удалось узнать валюту счёта: '+(e&&e.message||e);
+    if(e&&e.retry)autoSchedule(monoPauseSec*1000+1000);
+    monoAutoFail(m);
+    return false;
+  });
+}
+
+// Apple Pay: an iPhone Shortcuts automation files each Wallet payment as an issue in the
+// user's own private GitHub repository; the app picks open issues up, adds them, then closes them.
+var apBusy=false,apErr='',apMsg='',apBad=[],apLastPoll=0;
+var AP_POLL_GAP=15000;
+var AP_REPO_RE=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+function apActive(){return !!(apCfg.on!==false&&apToken&&apRepo)}
+function apCur(){return CURS.indexOf(apCfg.cur)>=0?apCfg.cur:'MDL'}
+function apMonoNames(){return apCfg.monoCards!=null?String(apCfg.monoCards):'mono'}
+function apSaveCfg(){lsSet('bgt-ap-cfg',JSON.stringify(apCfg))}
+function apKey(n){return apRepo.toLowerCase()+'#'+n}
+function apFetch(path,method,body,repo,token){
+  var opts={method:method||'GET',cache:'no-store',
+    headers:{'Authorization':'Bearer '+(token||apToken),'Accept':'application/vnd.github+json'}};
+  if(body){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(body)}
+  var url='https://api.github.com/repos/'+(repo||apRepo)+path;
+  if(typeof AbortController==='undefined')return fetch(url,opts);
+  var ac=new AbortController();opts.signal=ac.signal;
+  var t=setTimeout(function(){ac.abort()},20000);
+  return fetch(url,opts).then(function(r){clearTimeout(t);return r},function(e){clearTimeout(t);throw e});
+}
+function apHttpErr(r){
+  if(r.status===401)return 'токен GitHub не принят или истёк';
+  if(r.status===403||r.status===429)return 'GitHub ограничил запросы или у токена нет права Issues';
+  if(r.status===404)return 'репозиторий не найден или токен не даёт к нему доступа';
+  return 'GitHub ответил '+r.status;
+}
+// "123,45 MDL", "MDL 123,45", "$12.00", "1 234,56 L", "-€5", "250 грн" -> {amount, cur, neg}
+function apAmount(s,defCur){
+  var str=String(s==null?'':s).replace(/[  ]/g,' ').trim();
+  var m=str.match(/\d[\d\s.,']*/);
+  if(!m)return null;
+  var n=parseAmt(m[0].replace(/[\s.,']+$/,''));
+  if(!isFinite(n)||n<=0)return null;
+  var before=str.slice(0,m.index),neg=/[-−–]/.test(before);
+  var letters=str.replace(m[0],' ').toLowerCase();
+  var cur='',CP=[['USD',/\$|\busd\b|долл?\.?|dollars?/g],['EUR',/€|\beur\b|евро|євро/g],
+    ['UAH',/₴|\buah\b|грн\.?|\bhrn\b/g],['MDL',/\bmdl\b|\blei\b|\bleu\b|лей|леи|лея|(^|[\s\d])l(?=$|[\s.])/g]];
+  for(var i=0;i<CP.length;i++){if(CP[i][1].test(letters)){cur=CP[i][0];letters=letters.replace(CP[i][1],' ');break}}
+  // anything else left (PLN, zł, ₽...) is a currency the app does not keep: leave it to the user
+  if(letters.replace(/[\s.,'+\-−–()]/g,'')!=='')return {amount:n,cur:'',neg:neg,unknown:true};
+  return {amount:n,cur:cur||defCur,neg:neg};
+}
+var AP_KEYS={amount:'amount',sum:'amount','сумма':'amount','сума':'amount',
+  merchant:'merchant','продавец':'merchant','продавець':'merchant','магазин':'merchant',
+  card:'card','карта':'card','картка':'card','card or pass':'card','карта или пропуск':'card',
+  name:'name','название':'name','назва':'name','имя':'name',date:'date','дата':'date'};
+// issue body: lines "key: value" (or a JSON object with the same keys)
+function apParse(body){
+  var f={},txt=String(body==null?'':body).trim();
+  if(txt.charAt(0)==='{'){
+    var o=jparse(txt,null);
+    if(isObj(o))Object.keys(o).forEach(function(k){var kk=AP_KEYS[String(k).toLowerCase().trim()];if(kk&&o[k]!=null)f[kk]=String(o[k])});
+  }
+  if(!f.amount)txt.split(/\r?\n/).forEach(function(line){
+    var i=line.indexOf(':');if(i<1)return;
+    var kk=AP_KEYS[line.slice(0,i).toLowerCase().replace(/[*_`]/g,'').trim()];
+    if(kk&&f[kk]==null)f[kk]=line.slice(i+1).trim();
+  });
+  if(!f.amount)return null;
+  var a=apAmount(f.amount,apCur());
+  if(!a||a.unknown)return null;
+  return {amount:a.amount,cur:a.cur,neg:a.neg,merchant:f.merchant||'',card:f.card||'',name:f.name||'',date:/^\d{4}-\d{2}-\d{2}$/.test(f.date||'')?f.date:''};
+}
+// a payment with a Monobank card already comes from the Monobank statement
+function apIsMonoCard(card){
+  var c=normName(card);if(!c)return false;
+  return apMonoNames().split(/[,;\n]/).map(normName).filter(Boolean).some(function(w){return c.indexOf(w)>=0});
+}
+function apListAll(page,acc){
+  return apFetch('/issues?state=open&sort=created&direction=asc&per_page=100&page='+page).then(function(r){
+    if(!r.ok)throw{ap:apHttpErr(r)};
+    return r.json();
+  }).then(function(arr){
+    if(!Array.isArray(arr))throw{ap:'неожиданный ответ GitHub'};
+    acc=acc.concat(arr);
+    if(arr.length>=100&&page<10)return apListAll(page+1,acc);
+    return acc;
+  });
+}
+function apClose(n){
+  return apFetch('/issues/'+n,'PATCH',{state:'closed',state_reason:'completed'}).then(function(r){return r.ok},function(){return false});
+}
+function apPoll(force){
+  if(!apActive()||apBusy)return Promise.resolve(false);
+  if(!force&&Date.now()-apLastPoll<AP_POLL_GAP)return Promise.resolve(false);
+  if(navigator.onLine===false){apErr='нет сети';autoRender();return Promise.resolve(false)}
+  apBusy=true;apLastPoll=Date.now();
+  return apListAll(1,[]).then(function(issues){
+    syncFromStorage();
+    var done={},have={};
+    apDone.forEach(function(x){done[x]=1});
+    txs.forEach(function(t){if(t&&t.apId)have[t.apId]=1});
+    var added=0,skipped=0,bad=[],toClose=[],newDone=[],newIds={};
+    issues.forEach(function(is){
+      if(!is||is.pull_request||!(is.number>0))return;
+      var key=apKey(is.number);
+      if(done[key]||have[key]){toClose.push(is.number);if(!done[key])newDone.push(key);return}
+      var p=apParse(is.body);
+      if(!p){bad.push({n:is.number,text:String(is.body||is.title||'').slice(0,200)});return}
+      if(apIsMonoCard(p.card)&&monoAutoActive()){skipped++;newDone.push(key);toClose.push(is.number);return}
+      var d=p.date||(is.created_at?dstr(new Date(is.created_at)):todayStr());
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(d))d=todayStr();
+      var note=p.merchant||p.name||'Apple Pay';
+      var rid=uid();newIds[rid]=1;
+      txs.unshift({id:rid,apId:key,type:p.neg?'income':'expense',amount:p.amount,
+        currency:p.cur,rate:rateOf(p.cur),catId:p.neg?'':matchCat(p.merchant+' '+p.name),
+        note:p.neg?'Возврат: '+note:note,date:d,apCard:p.card});
+      have[key]=1;newDone.push(key);toClose.push(is.number);added++;
+    });
+    if(added){
+      sv();
+      // never close an issue whose row did not reach storage
+      if(lsGet('bgt-t')!==JSON.stringify(txs)){
+        txs=txs.filter(function(t){return !newIds[t.id]});M=null;
+        throw{ap:'не удалось сохранить, память заполнена. Платежи остаются в очереди.'};
+      }
+    }
+    if(newDone.length){
+      apDone=apDone.concat(newDone);
+      if(apDone.length>5000)apDone=apDone.slice(apDone.length-5000);
+      if(!wr('bgt-ap-done',JSON.stringify(apDone)))toClose=toClose.filter(function(n){return have[apKey(n)]});
+    }
+    apBad=bad;apErr='';
+    apMsg=(added?'Добавлено '+added+'. ':'')+(skipped?'Пропущено платежей картой Monobank: '+skipped+'. ':'');
+    apSt.at=Date.now();lsSet('bgt-ap-st',JSON.stringify(apSt));
+    if(added)toast('+'+added+' из Apple Pay');
+    autoRender();
+    // closing is cleanup only: an issue that stays open is recognised by its id next time
+    return toClose.reduce(function(pr,n){return pr.then(function(){return apClose(n)})},Promise.resolve()).then(function(){
+      apBusy=false;return added;
+    });
+  }).catch(function(e){
+    apBusy=false;
+    apErr=e&&e.ap?e.ap:'нет связи с GitHub, повторю позже';
+    autoRender();
+    return false;
+  });
+}
+function apConnect(repo,token){
+  repo=String(repo||'').trim().replace(/^https?:\/\/github\.com\//i,'').replace(/\.git$/,'').replace(/\/+$/,'');
+  token=String(token||'').trim();
+  if(!AP_REPO_RE.test(repo)){apErr='';apMsg='Укажите репозиторий в виде владелец/имя';render();return Promise.resolve(false)}
+  if(!token){apErr='';apMsg='Вставьте токен GitHub';render();return Promise.resolve(false)}
+  apBusy=true;apErr='';apMsg='Проверяю доступ...';render();
+  return apFetch('','GET',null,repo,token).then(function(r){
+    if(!r.ok)throw{ap:apHttpErr(r)};
+    return r.json();
+  }).then(function(info){
+    if(!info||info.private!==true)throw{ap:'репозиторий публичный, платежи были бы видны всем. Сделайте его приватным (Settings, Change visibility).'};
+    return apFetch('/issues?state=open&per_page=1','GET',null,repo,token).then(function(r){if(!r.ok)throw{ap:apHttpErr(r)}});
+  }).then(function(){
+    apRepo=repo;apToken=token;
+    lsSet('bgt-ap-repo',apRepo);lsSet('bgt-ap-token',apToken);
+    if(apCfg.on==null){apCfg.on=true;apSaveCfg()}
+    apBusy=false;apMsg='Подключено. Осталось настроить автоматизацию в «Командах», см. ниже.';render();
+    return apPoll(true);
+  }).catch(function(e){
+    apBusy=false;apMsg='';apErr=e&&e.ap?e.ap:'нет связи с GitHub';render();return false;
+  });
+}
+function apDisconnect(){
+  if(!confirm('Отключить Apple Pay? Уже добавленные операции останутся.'))return;
+  apToken='';apRepo='';apBad=[];apMsg='';apErr='';
+  lsDel('bgt-ap-token');lsDel('bgt-ap-repo');render();
+}
+function apToggle(){apCfg.on=apCfg.on===false;apSaveCfg();render();if(apCfg.on)apPoll(true)}
+function apSetCur(c){if(CURS.indexOf(c)>=0){apCfg.cur=c;apSaveCfg();render()}}
+function apSetMonoNames(v){apCfg.monoCards=String(v||'');apSaveCfg()}
+function apSkip(n){
+  var key=apKey(n);
+  if(apDone.indexOf(key)<0){apDone.push(key);wr('bgt-ap-done',JSON.stringify(apDone))}
+  apBad=apBad.filter(function(b){return b.n!==n});render();
+  return apClose(n);
+}
+function copyText(t,btn){
+  var done=function(){if(btn){btn.textContent='Скопировано'}};
+  try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,function(){prompt('Скопируйте:',t)});return}}catch(e){}
+  try{prompt('Скопируйте:',t)}catch(e){}
+}
+
+// scheduler: never more often than asked, timers sleep while the app is hidden
+function autoSchedule(ms){
+  if(!autoOn)return;
+  var due=Date.now()+ms;
+  if(autoTimer&&autoDue<=due)return;
+  clearTimeout(autoTimer);autoDue=due;
+  autoTimer=setTimeout(autoRun,ms);
+}
+function autoRun(){
+  autoTimer=null;autoDue=0;
+  // hidden: no timer at all; returning to the app kicks it again
+  if(document.hidden)return Promise.resolve();
+  autoSchedule(AUTO_EVERY_MS);
+  return Promise.all([monoAutoStep(),apPoll()]);
+}
+function autoKick(){if(autoOn)return autoRun();return Promise.resolve()}
+function autoStart(delay){
+  autoOn=true;
+  autoSchedule(delay);
 }
 // ─── Form helpers ─────────────────────────────────────────
 function setFT(t){
@@ -1952,6 +2401,7 @@ function mainH(){
   h+=recCardH();
   h+=limitCardH();
   h+=backupCardH();
+  h+=monoGapCardH();
   // Balance card: from the start month on, the budget comes from last month's income
   if(mlActive(key))h+=mlHeroH(key);
   else{
@@ -2294,6 +2744,76 @@ function cardOpen(title,sub,extra){
   if(sub)h+='<div style="font-size:12px;color:var(--sub);margin-bottom:14px;line-height:1.4">'+sub+'</div>';
   return h;
 }
+// one-time question about the ops between the newest imported Monobank day and the start of auto import
+function monoGapCardH(){
+  if(!monoAutoActive()||!monoGapReady())return '';
+  var g=monoAutoSt.gap,n=monoGapNew().length;
+  if(!n)return '';
+  var h='<div class="warnc" id="monogap">';
+  h+='<div style="font-size:14px;font-weight:700;margin-bottom:4px">Подтянуть операции Monobank с '+esc(fd(dstr(new Date(g.from*1000))))+'?</div>';
+  h+='<div style="font-size:12px;color:var(--sub);margin-bottom:12px;line-height:1.4">Автоимпорт берёт операции начиная с '+esc(hhmm(g.to*1000))+'. ';
+  h+='До этого в выписке '+n+' '+plural(n,'операция','операции','операций')+', которых нет в бюджете. ';
+  h+='Если вы уже внесли их вручную, нажмите «Пропустить», иначе они посчитаются дважды.';
+  if(g.capped)h+=' Более ранние можно загрузить в настройках через «Импорт за период».';
+  h+='</div>';
+  h+='<div class="row"><button class="minib pri" style="flex:1;padding:11px" onclick="monoGapImport()">Добавить '+n+'</button>';
+  h+='<button class="minib" style="flex:1;padding:11px" onclick="monoGapSkip()">Пропустить</button></div>';
+  return h+'</div>';
+}
+function monoAutoH(){
+  var h='<div class="tgl" style="margin-top:0"><span>Автоимпорт новых операций при открытии и раз в 3 минуты</span>';
+  h+='<button class="minib'+(monoAuto?' pri':'')+'" onclick="monoToggleAuto()">'+(monoAuto?'Вкл':'Выкл')+'</button></div>';
+  if(monoAuto){
+    var line=monoAutoSt&&monoAutoSt.at?'Последняя синхронизация: '+hhmm(monoAutoSt.at):
+      (monoAutoSt&&monoAutoSt.start?'Включён с '+hhmm(monoAutoSt.start*1000)+', новых операций пока не было':'Ещё не синхронизировалось');
+    if(monoAutoBusy)line='Синхронизация...';
+    h+='<div style="font-size:11px;color:var(--sub);margin-top:6px">'+esc(line)+'</div>';
+    if(monoAutoErr)h+='<div style="font-size:11px;color:var(--amber);margin-top:4px">'+esc(monoAutoErr)+'</div>';
+    h+=monoGapCardH().replace('class="warnc" id="monogap"','class="warnc" style="margin-top:10px"');
+  }
+  return h;
+}
+function apCardH(){
+  var h=cardOpen('Apple Pay','Оплаты картой из Wallet попадают в бюджет сами, через «Команды» на iPhone');
+  if(!apToken||!apRepo){
+    h+='<input id="apr" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Репозиторий: владелец/имя" style="width:100%;padding:12px 15px;margin-bottom:8px">';
+    h+='<input id="apt" type="password" autocomplete="off" placeholder="Токен GitHub (github_pat_...)" style="width:100%;padding:12px 15px;margin-bottom:8px">';
+    h+='<button class="btn" style="background:#000;color:#fff;width:100%;padding:13px;border-radius:14px;font-size:14px" ';
+    h+='onclick="apConnect(document.getElementById(\'apr\').value,document.getElementById(\'apt\').value)"'+(apBusy?' disabled':'')+'>Подключить</button>';
+    h+='<div style="font-size:11px;color:var(--sub);margin-top:10px;line-height:1.4">Нужен приватный репозиторий на GitHub и токен с доступом только к нему (право Issues). Пошаговая инструкция в файле APPLE-PAY-SETUP.md.</div>';
+  }else{
+    h+='<div style="font-size:13px;color:var(--green);margin-bottom:10px">Подключено · '+esc(apRepo)+'</div>';
+    h+='<div class="tgl" style="margin-top:0"><span>Забирать платежи автоматически</span>';
+    h+='<button class="minib'+(apCfg.on!==false?' pri':'')+'" onclick="apToggle()">'+(apCfg.on!==false?'Вкл':'Выкл')+'</button></div>';
+    h+='<div style="font-size:11px;color:var(--sub);margin-top:6px">'+(apSt.at?'Последняя проверка: '+esc(hhmm(apSt.at)):'Ещё не проверялось')+'</div>';
+    h+='<div class="lbl" style="margin:14px 0 8px">Валюта, если в сумме её не видно</div>';
+    h+=curGrid(apCur(),'apSetCur').replace('margin-top:10px','margin-top:0');
+    h+='<div class="lbl" style="margin:14px 0 6px">Карты Monobank в Wallet</div>';
+    h+='<input type="text" value="'+esc(apMonoNames())+'" autocomplete="off" autocapitalize="off" placeholder="mono" style="width:100%;padding:10px 12px;font-size:14px" onchange="apSetMonoNames(this.value)">';
+    h+='<div style="font-size:11px;color:var(--sub);margin-top:6px;line-height:1.4">Если название карты содержит одно из этих слов (через запятую), платёж пропускается, пока включён автоимпорт Monobank: он и так придёт из выписки. Пишите здесь только карты подключённого счёта, иначе платежи других карт не попадут в бюджет.</div>';
+    var url='https://api.github.com/repos/'+apRepo+'/issues';
+    h+='<div class="lbl" style="margin:14px 0 2px">Для команды на iPhone</div>';
+    h+='<div class="cpy"><code>'+esc(url)+'</code><button class="minib" onclick="copyText('+jq(url)+',this)">Копировать</button></div>';
+    h+='<div class="cpy"><code>Authorization: Bearer ваш токен</code><button class="minib" onclick="copyText(\'Bearer \'+apToken,this)">Копировать</button></div>';
+    if(apBad.length){
+      h+='<div style="background:var(--card2);border-radius:14px;padding:12px 14px;margin-top:12px">';
+      h+='<div style="font-size:13px;font-weight:700;margin-bottom:4px">Не распознано: '+apBad.length+'</div>';
+      h+='<div style="font-size:11px;color:var(--sub);line-height:1.4;margin-bottom:8px">Сумма или валюта не понятны. Добавьте их вручную и нажмите «Убрать».</div>';
+      apBad.slice(0,10).forEach(function(b){
+        h+='<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><div style="flex:1;min-width:0;font-size:11px;white-space:pre-wrap;word-break:break-word">'+esc(b.text)+'</div>';
+        h+='<button class="minib" onclick="apSkip('+(+b.n)+')">Убрать</button></div>';
+      });
+      h+='</div>';
+    }
+    h+='<div class="row" style="margin-top:12px;gap:8px">';
+    h+='<button class="btn" style="'+BTN_GRAY+';flex:1" onclick="apPoll(true)"'+(apBusy?' disabled':'')+'>Проверить сейчас</button>';
+    h+='<button class="btn" style="'+BTN_GRAY+';flex:1" onclick="apDisconnect()">Отключить</button></div>';
+  }
+  if(apErr)h+='<div style="font-size:12px;color:var(--amber);margin-top:10px;line-height:1.4">'+esc(apErr)+'</div>';
+  h+=msgH(apMsg);
+  h+='</div>';
+  return h;
+}
 function msgH(m){return m?'<div style="font-size:12px;color:var(--sub);margin-top:10px;line-height:1.4">'+esc(m)+'</div>':''}
 var BTN_BLUE='background:var(--blue);color:#fff;width:100%;padding:12px;border-radius:14px;font-size:14px';
 var BTN_GRAY='background:var(--btn2);color:#fff;width:100%;padding:11px;border-radius:14px;font-size:13px';
@@ -2356,7 +2876,8 @@ function setH(){
     h+='<button class="btn" style="'+BTN_GRAY+'" onclick="monoDisconnect()">Отключить</button>';
   }else{
     h+='<div style="font-size:13px;color:var(--green);margin-bottom:12px">Счёт подключен'+(monoAccCur?' · валюта счёта '+CSYM[monoAccCur]+' '+monoAccCur:'')+'</div>';
-    h+='<div class="lbl" style="margin-bottom:8px">Период</div>';
+    h+=monoAutoH();
+    h+='<div class="lbl" style="margin-bottom:8px;margin-top:14px">Импорт за период</div>';
     h+='<div class="chips" style="margin-bottom:10px">';
     [['7','7 дней'],['30','30 дней'],['this','Этот месяц'],['prev','Прошлый месяц']].forEach(function(pr){
       h+='<button class="chip" onclick="monoPreset(\''+pr[0]+'\')">'+pr[1]+'</button>';
@@ -2401,6 +2922,9 @@ function setH(){
     h+='</div>';
   }
   h+='</div>';
+
+  // Apple Pay via iPhone Shortcuts
+  h+=apCardH();
 
   // CSV import
   h+=csvCardH();
@@ -3466,7 +3990,11 @@ document.addEventListener('visibilitychange',function(){
   var synced=!hid&&syncFromStorage();
   if(!hid&&todayStr()!==lastSeenDay){lastSeenDay=todayStr();mlTick();render()}
   else if(synced)render();
+  if(!hid)autoKick();
 });
+window.addEventListener('online',function(){autoKick()});
+// tests set BGT_NOAUTO to drive the auto import by hand
+if(!window.BGT_NOAUTO)autoStart(window.BGT_AUTO_DELAY!=null?+window.BGT_AUTO_DELAY:1200);
 window.addEventListener('storage',function(e){
   if(e.key!=null&&(e.key.indexOf('bgt-')!==0||e.key.indexOf(SNAP_PREFIX)===0))return;
   if(syncFromStorage())render();
