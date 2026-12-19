@@ -67,8 +67,6 @@ body{min-height:100%;color:var(--text);
   background:var(--card2);color:var(--text);font-size:13px;font-weight:600;padding:9px 16px;border-radius:999px;
   box-shadow:0 6px 24px rgba(0,0,0,.35);opacity:0;transition:transform .25s ease,opacity .25s ease;white-space:nowrap}
 #toast.show{transform:translate(-50%,0);opacity:1}
-.cpy{display:flex;align-items:center;gap:8px;background:var(--card2);border-radius:12px;padding:8px 10px;margin-top:6px;font-size:11px}
-.cpy code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft2)}
 .page{padding:0 16px 120px}
 .phdr{display:flex;align-items:center;gap:12px;padding:calc(20px + var(--si)) 16px 14px}
 .phdr h1{font-size:20px;font-weight:800;flex:1}
@@ -471,7 +469,7 @@ function curMonthKey(){var d=nowD();return monthKey(d.getFullYear(),d.getMonth()
 var txs,cats,goals,closures,rates,ratesDate,ratesSrc,dispCur,lastGoalId,catRules,defCur;
 var recs,recSkip,monoDel,csvDel,csvMaps;
 var monoToken,monoAccId,monoAccCur,monoClientName,monoSkipXfer,monoFrom,monoTo;
-var monoAuto,monoAutoSt,apToken,apRepo,apCfg,apDone,apSt;
+var monoAuto,monoAutoSt;
 function loadState(){
   txs=lsJSON('bgt-t',[],isArr);
   cats=lsJSON('bgt-c',[],isArr);
@@ -502,11 +500,6 @@ function loadState(){
   // auto import: on unless switched off (new keys, nothing old is touched)
   monoAuto=lsGet('bgt-mono-auto')!=='0';
   monoAutoSt=jparse(lsGet('bgt-mono-auto-st'),{});if(!isObj(monoAutoSt))monoAutoSt={};
-  apToken=lsGet('bgt-ap-token')||'';
-  apRepo=lsGet('bgt-ap-repo')||'';
-  apCfg=jparse(lsGet('bgt-ap-cfg'),{});if(!isObj(apCfg))apCfg={};
-  apDone=lsJSON('bgt-ap-done',[],isArr);
-  apSt=jparse(lsGet('bgt-ap-st'),{});if(!isObj(apSt))apSt={};
   loadTheme();
   loadML();
 }
@@ -522,7 +515,7 @@ function sv(){
   wr('bgt-lg',lastGoalId);
 }
 // another tab (or the old app left open) changed the data: reload it before this tab saves over it
-var SYNC_KEYS=['bgt-t','bgt-c','bgt-g','bgt-cl','bgt-rt','bgt-rules','bgt-rec','bgt-rec-skip','bgt-mono-del','bgt-csv-del','bgt-mlogic','bgt-mroll','bgt-ap-done'];
+var SYNC_KEYS=['bgt-t','bgt-c','bgt-g','bgt-cl','bgt-rt','bgt-rules','bgt-rec','bgt-rec-skip','bgt-mono-del','bgt-csv-del','bgt-mlogic','bgt-mroll'];
 function syncFromStorage(){
   if(!SYNC_KEYS.some(function(k){return(k in lastW)&&lsGet(k)!==lastW[k]}))return false;
   loadState();
@@ -974,13 +967,6 @@ function delStart(){
 
 // ─── Backup ───────────────────────────────────────────────
 var backupMsg='',impPreview=null;
-// processed Apple Pay entries only ever grow, so a restore can never bring one back twice
-function apMergeDone(list){
-  if(!isArr(list))return;
-  var have={},ch=false;apDone.forEach(function(x){have[x]=1});
-  list.forEach(function(x){if(typeof x==='string'&&!have[x]){apDone.push(x);have[x]=1;ch=true}});
-  if(ch)wr('bgt-ap-done',JSON.stringify(apDone));
-}
 function exportPayload(){
   return{v:3,exportedAt:new Date().toISOString(),
     txs:txs,cats:cats,goals:goals,closures:closures,rates:rates,
@@ -988,7 +974,7 @@ function exportPayload(){
     lastGoalId:lastGoalId,defCur:defCur,rec:recs,recSkip:recSkip,
     monoDel:monoDel,csvDel:csvDel,csvMaps:csvMaps,
     monoAcc:monoAccId,monoAccCur:monoAccCur,monoFrom:monoFrom,monoTo:monoTo,
-    monoSkipXfer:monoSkipXfer,legacyRate:lsGet('bgt-r'),apDone:apDone,
+    monoSkipXfer:monoSkipXfer,legacyRate:lsGet('bgt-r'),
     theme:theme,mlogic:mlc,mroll:mroll};
 }
 function backupDone(msg){lsSet('bgt-lastbak',String(Date.now()));backupMsg=msg;render()}
@@ -1061,7 +1047,6 @@ function impReplace(skipConfirm){
   recs=isArr(d.rec)?d.rec:[];recSkip=isObj(d.recSkip)?d.recSkip:{};
   monoDel=isArr(d.monoDel)?d.monoDel:[];csvDel=isArr(d.csvDel)?d.csvDel:[];
   if(isObj(d.csvMaps))csvMaps=d.csvMaps;
-  apMergeDone(d.apDone);
   if(d.monoAccCur&&!monoAccCur)monoAccCur=d.monoAccCur;
   var legacy=isObj(d.rates)?0:(parseFloat(d.legacyRate)||0);
   txs.forEach(function(t){fixTx(t,legacy,d.monoAccCur||monoAccCur)});
@@ -1083,9 +1068,9 @@ function impMerge(){
   if(!impPreview)return;
   try{makeSnapshot()}catch(e){}
   var d=impPreview.d,legacy=isObj(d.rates)?0:(parseFloat(d.legacyRate)||0);
+  // rows added by the old Apple Pay inbox keep their apId; it still guards against doubles
   var ids={},monos={},csvk={},deleted={},autos={},aps={};
   txs.forEach(function(t){ids[t.id]=1;if(t.monoId!=null)monos[String(t.monoId)]=1;if(t.csvKey)csvk[t.csvKey]=1;if(t.auto&&t.month)autos[t.auto+'|'+t.month]=1;if(t.apId)aps[t.apId]=1});
-  apMergeDone(d.apDone);
   monoDel.forEach(function(x){deleted['m'+x]=1});csvDel.forEach(function(x){deleted['c'+x]=1});
   var added=0;
   d.txs.forEach(function(t0){
@@ -1822,7 +1807,7 @@ function monoWait(sec,chunks,next,st){
   render();
   setTimeout(function(){monoWait(sec-1,chunks,next,st)},1000);
 }
-// ─── Auto import: Monobank + Apple Pay relay ──────────────
+// ─── Auto import: Monobank ────────────────────────────────
 // Runs on open, on return to the app and every few minutes while it is open.
 // Everything here only ADDS rows; ids are checked against existing and deleted rows first.
 var AUTO_EVERY_MS=3*60*1000;
@@ -2026,186 +2011,6 @@ function monoAutoStep(){
   });
 }
 
-// Apple Pay: an iPhone Shortcuts automation files each Wallet payment as an issue in the
-// user's own private GitHub repository; the app picks open issues up, adds them, then closes them.
-var apBusy=false,apErr='',apMsg='',apBad=[],apLastPoll=0;
-var AP_POLL_GAP=15000;
-var AP_REPO_RE=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-function apActive(){return !!(apCfg.on!==false&&apToken&&apRepo)}
-function apCur(){return CURS.indexOf(apCfg.cur)>=0?apCfg.cur:'MDL'}
-function apMonoNames(){return apCfg.monoCards!=null?String(apCfg.monoCards):'mono'}
-function apSaveCfg(){lsSet('bgt-ap-cfg',JSON.stringify(apCfg))}
-function apKey(n){return apRepo.toLowerCase()+'#'+n}
-function apFetch(path,method,body,repo,token){
-  var opts={method:method||'GET',cache:'no-store',
-    headers:{'Authorization':'Bearer '+(token||apToken),'Accept':'application/vnd.github+json'}};
-  if(body){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(body)}
-  var url='https://api.github.com/repos/'+(repo||apRepo)+path;
-  if(typeof AbortController==='undefined')return fetch(url,opts);
-  var ac=new AbortController();opts.signal=ac.signal;
-  var t=setTimeout(function(){ac.abort()},20000);
-  return fetch(url,opts).then(function(r){clearTimeout(t);return r},function(e){clearTimeout(t);throw e});
-}
-function apHttpErr(r){
-  if(r.status===401)return 'токен GitHub не принят или истёк';
-  if(r.status===403||r.status===429)return 'GitHub ограничил запросы или у токена нет права Issues';
-  if(r.status===404)return 'репозиторий не найден или токен не даёт к нему доступа';
-  return 'GitHub ответил '+r.status;
-}
-// "123,45 MDL", "MDL 123,45", "$12.00", "1 234,56 L", "-€5", "250 грн" -> {amount, cur, neg}
-function apAmount(s,defCur){
-  var str=String(s==null?'':s).replace(/[  ]/g,' ').trim();
-  var m=str.match(/\d[\d\s.,']*/);
-  if(!m)return null;
-  var n=parseAmt(m[0].replace(/[\s.,']+$/,''));
-  if(!isFinite(n)||n<=0)return null;
-  var before=str.slice(0,m.index),neg=/[-−–]/.test(before);
-  var letters=str.replace(m[0],' ').toLowerCase();
-  var cur='',CP=[['USD',/\$|\busd\b|долл?\.?|dollars?/g],['EUR',/€|\beur\b|евро|євро/g],
-    ['UAH',/₴|\buah\b|грн\.?|\bhrn\b/g],['MDL',/\bmdl\b|\blei\b|\bleu\b|лей|леи|лея|(^|[\s\d])l(?=$|[\s.])/g]];
-  for(var i=0;i<CP.length;i++){if(CP[i][1].test(letters)){cur=CP[i][0];letters=letters.replace(CP[i][1],' ');break}}
-  // anything else left (PLN, zł, ₽...) is a currency the app does not keep: leave it to the user
-  if(letters.replace(/[\s.,'+\-−–()]/g,'')!=='')return {amount:n,cur:'',neg:neg,unknown:true};
-  return {amount:n,cur:cur||defCur,neg:neg};
-}
-var AP_KEYS={amount:'amount',sum:'amount','сумма':'amount','сума':'amount',
-  merchant:'merchant','продавец':'merchant','продавець':'merchant','магазин':'merchant',
-  card:'card','карта':'card','картка':'card','card or pass':'card','карта или пропуск':'card',
-  name:'name','название':'name','назва':'name','имя':'name',date:'date','дата':'date'};
-// issue body: lines "key: value" (or a JSON object with the same keys)
-function apParse(body){
-  var f={},txt=String(body==null?'':body).trim();
-  if(txt.charAt(0)==='{'){
-    var o=jparse(txt,null);
-    if(isObj(o))Object.keys(o).forEach(function(k){var kk=AP_KEYS[String(k).toLowerCase().trim()];if(kk&&o[k]!=null)f[kk]=String(o[k])});
-  }
-  if(!f.amount)txt.split(/\r?\n/).forEach(function(line){
-    var i=line.indexOf(':');if(i<1)return;
-    var kk=AP_KEYS[line.slice(0,i).toLowerCase().replace(/[*_`]/g,'').trim()];
-    if(kk&&f[kk]==null)f[kk]=line.slice(i+1).trim();
-  });
-  if(!f.amount)return null;
-  var a=apAmount(f.amount,apCur());
-  if(!a||a.unknown)return null;
-  return {amount:a.amount,cur:a.cur,neg:a.neg,merchant:f.merchant||'',card:f.card||'',name:f.name||'',date:/^\d{4}-\d{2}-\d{2}$/.test(f.date||'')?f.date:''};
-}
-// a payment with a Monobank card already comes from the Monobank statement
-function apIsMonoCard(card){
-  var c=normName(card);if(!c)return false;
-  return apMonoNames().split(/[,;\n]/).map(normName).filter(Boolean).some(function(w){return c.indexOf(w)>=0});
-}
-function apListAll(page,acc){
-  return apFetch('/issues?state=open&sort=created&direction=asc&per_page=100&page='+page).then(function(r){
-    if(!r.ok)throw{ap:apHttpErr(r)};
-    return r.json();
-  }).then(function(arr){
-    if(!Array.isArray(arr))throw{ap:'неожиданный ответ GitHub'};
-    acc=acc.concat(arr);
-    if(arr.length>=100&&page<10)return apListAll(page+1,acc);
-    return acc;
-  });
-}
-function apClose(n){
-  return apFetch('/issues/'+n,'PATCH',{state:'closed',state_reason:'completed'}).then(function(r){return r.ok},function(){return false});
-}
-function apPoll(force){
-  if(!apActive()||apBusy)return Promise.resolve(false);
-  if(!force&&Date.now()-apLastPoll<AP_POLL_GAP)return Promise.resolve(false);
-  if(navigator.onLine===false){apErr='нет сети';autoRender();return Promise.resolve(false)}
-  apBusy=true;apLastPoll=Date.now();
-  return apListAll(1,[]).then(function(issues){
-    syncFromStorage();
-    var done={},have={};
-    apDone.forEach(function(x){done[x]=1});
-    txs.forEach(function(t){if(t&&t.apId)have[t.apId]=1});
-    var added=0,skipped=0,bad=[],toClose=[],newDone=[],newIds={};
-    issues.forEach(function(is){
-      if(!is||is.pull_request||!(is.number>0))return;
-      var key=apKey(is.number);
-      if(done[key]||have[key]){toClose.push(is.number);if(!done[key])newDone.push(key);return}
-      var p=apParse(is.body);
-      if(!p){bad.push({n:is.number,text:String(is.body||is.title||'').slice(0,200)});return}
-      if(apIsMonoCard(p.card)&&monoAutoActive()){skipped++;newDone.push(key);toClose.push(is.number);return}
-      var d=p.date||(is.created_at?dstr(new Date(is.created_at)):todayStr());
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(d))d=todayStr();
-      var note=p.merchant||p.name||'Apple Pay';
-      var rid=uid();newIds[rid]=1;
-      txs.unshift({id:rid,apId:key,type:p.neg?'income':'expense',amount:p.amount,
-        currency:p.cur,rate:rateOf(p.cur),catId:p.neg?'':matchCat(p.merchant+' '+p.name),
-        note:p.neg?'Возврат: '+note:note,date:d,apCard:p.card});
-      have[key]=1;newDone.push(key);toClose.push(is.number);added++;
-    });
-    if(added){
-      sv();
-      // never close an issue whose row did not reach storage
-      if(lsGet('bgt-t')!==JSON.stringify(txs)){
-        txs=txs.filter(function(t){return !newIds[t.id]});M=null;
-        throw{ap:'не удалось сохранить, память заполнена. Платежи остаются в очереди.'};
-      }
-    }
-    if(newDone.length){
-      apDone=apDone.concat(newDone);
-      if(apDone.length>5000)apDone=apDone.slice(apDone.length-5000);
-      if(!wr('bgt-ap-done',JSON.stringify(apDone)))toClose=toClose.filter(function(n){return have[apKey(n)]});
-    }
-    apBad=bad;apErr='';
-    apMsg=(added?'Добавлено '+added+'. ':'')+(skipped?'Пропущено платежей картой Monobank: '+skipped+'. ':'');
-    apSt.at=Date.now();lsSet('bgt-ap-st',JSON.stringify(apSt));
-    if(added)toast('+'+added+' из Apple Pay');
-    autoRender();
-    // closing is cleanup only: an issue that stays open is recognised by its id next time
-    return toClose.reduce(function(pr,n){return pr.then(function(){return apClose(n)})},Promise.resolve()).then(function(){
-      apBusy=false;return added;
-    });
-  }).catch(function(e){
-    apBusy=false;
-    apErr=e&&e.ap?e.ap:'нет связи с GitHub, повторю позже';
-    autoRender();
-    return false;
-  });
-}
-function apConnect(repo,token){
-  repo=String(repo||'').trim().replace(/^https?:\/\/github\.com\//i,'').replace(/\.git$/,'').replace(/\/+$/,'');
-  token=String(token||'').trim();
-  if(!AP_REPO_RE.test(repo)){apErr='';apMsg='Укажите репозиторий в виде владелец/имя';render();return Promise.resolve(false)}
-  if(!token){apErr='';apMsg='Вставьте токен GitHub';render();return Promise.resolve(false)}
-  apBusy=true;apErr='';apMsg='Проверяю доступ...';render();
-  return apFetch('','GET',null,repo,token).then(function(r){
-    if(!r.ok)throw{ap:apHttpErr(r)};
-    return r.json();
-  }).then(function(info){
-    if(!info||info.private!==true)throw{ap:'репозиторий публичный, платежи были бы видны всем. Сделайте его приватным (Settings, Change visibility).'};
-    return apFetch('/issues?state=open&per_page=1','GET',null,repo,token).then(function(r){if(!r.ok)throw{ap:apHttpErr(r)}});
-  }).then(function(){
-    apRepo=repo;apToken=token;
-    lsSet('bgt-ap-repo',apRepo);lsSet('bgt-ap-token',apToken);
-    if(apCfg.on==null){apCfg.on=true;apSaveCfg()}
-    apBusy=false;apMsg='Подключено. Осталось настроить автоматизацию в «Командах», см. ниже.';render();
-    return apPoll(true);
-  }).catch(function(e){
-    apBusy=false;apMsg='';apErr=e&&e.ap?e.ap:'нет связи с GitHub';render();return false;
-  });
-}
-function apDisconnect(){
-  if(!confirm('Отключить Apple Pay? Уже добавленные операции останутся.'))return;
-  apToken='';apRepo='';apBad=[];apMsg='';apErr='';
-  lsDel('bgt-ap-token');lsDel('bgt-ap-repo');render();
-}
-function apToggle(){apCfg.on=apCfg.on===false;apSaveCfg();render();if(apCfg.on)apPoll(true)}
-function apSetCur(c){if(CURS.indexOf(c)>=0){apCfg.cur=c;apSaveCfg();render()}}
-function apSetMonoNames(v){apCfg.monoCards=String(v||'');apSaveCfg()}
-function apSkip(n){
-  var key=apKey(n);
-  if(apDone.indexOf(key)<0){apDone.push(key);wr('bgt-ap-done',JSON.stringify(apDone))}
-  apBad=apBad.filter(function(b){return b.n!==n});render();
-  return apClose(n);
-}
-function copyText(t,btn){
-  var done=function(){if(btn){btn.textContent='Скопировано'}};
-  try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,function(){prompt('Скопируйте:',t)});return}}catch(e){}
-  try{prompt('Скопируйте:',t)}catch(e){}
-}
-
 // scheduler: never more often than asked, timers sleep while the app is hidden
 function autoSchedule(ms){
   if(!autoOn)return;
@@ -2219,7 +2024,7 @@ function autoRun(){
   // hidden: no timer at all; returning to the app kicks it again
   if(document.hidden)return Promise.resolve();
   autoSchedule(AUTO_EVERY_MS);
-  return Promise.all([monoAutoStep(),apPoll()]);
+  return Promise.resolve(monoAutoStep());
 }
 function autoKick(){if(autoOn)return autoRun();return Promise.resolve()}
 function autoStart(delay){
@@ -2773,47 +2578,6 @@ function monoAutoH(){
   }
   return h;
 }
-function apCardH(){
-  var h=cardOpen('Apple Pay','Оплаты картой из Wallet попадают в бюджет сами, через «Команды» на iPhone');
-  if(!apToken||!apRepo){
-    h+='<input id="apr" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Репозиторий: владелец/имя" style="width:100%;padding:12px 15px;margin-bottom:8px">';
-    h+='<input id="apt" type="password" autocomplete="off" placeholder="Токен GitHub (github_pat_...)" style="width:100%;padding:12px 15px;margin-bottom:8px">';
-    h+='<button class="btn" style="background:#000;color:#fff;width:100%;padding:13px;border-radius:14px;font-size:14px" ';
-    h+='onclick="apConnect(document.getElementById(\'apr\').value,document.getElementById(\'apt\').value)"'+(apBusy?' disabled':'')+'>Подключить</button>';
-    h+='<div style="font-size:11px;color:var(--sub);margin-top:10px;line-height:1.4">Нужен приватный репозиторий на GitHub и токен с доступом только к нему (право Issues). Пошаговая инструкция в файле APPLE-PAY-SETUP.md.</div>';
-  }else{
-    h+='<div style="font-size:13px;color:var(--green);margin-bottom:10px">Подключено · '+esc(apRepo)+'</div>';
-    h+='<div class="tgl" style="margin-top:0"><span>Забирать платежи автоматически</span>';
-    h+='<button class="minib'+(apCfg.on!==false?' pri':'')+'" onclick="apToggle()">'+(apCfg.on!==false?'Вкл':'Выкл')+'</button></div>';
-    h+='<div style="font-size:11px;color:var(--sub);margin-top:6px">'+(apSt.at?'Последняя проверка: '+esc(hhmm(apSt.at)):'Ещё не проверялось')+'</div>';
-    h+='<div class="lbl" style="margin:14px 0 8px">Валюта, если в сумме её не видно</div>';
-    h+=curGrid(apCur(),'apSetCur').replace('margin-top:10px','margin-top:0');
-    h+='<div class="lbl" style="margin:14px 0 6px">Карты Monobank в Wallet</div>';
-    h+='<input type="text" value="'+esc(apMonoNames())+'" autocomplete="off" autocapitalize="off" placeholder="mono" style="width:100%;padding:10px 12px;font-size:14px" onchange="apSetMonoNames(this.value)">';
-    h+='<div style="font-size:11px;color:var(--sub);margin-top:6px;line-height:1.4">Если название карты содержит одно из этих слов (через запятую), платёж пропускается, пока включён автоимпорт Monobank: он и так придёт из выписки. Пишите здесь только карты подключённого счёта, иначе платежи других карт не попадут в бюджет.</div>';
-    var url='https://api.github.com/repos/'+apRepo+'/issues';
-    h+='<div class="lbl" style="margin:14px 0 2px">Для команды на iPhone</div>';
-    h+='<div class="cpy"><code>'+esc(url)+'</code><button class="minib" onclick="copyText('+jq(url)+',this)">Копировать</button></div>';
-    h+='<div class="cpy"><code>Authorization: Bearer ваш токен</code><button class="minib" onclick="copyText(\'Bearer \'+apToken,this)">Копировать</button></div>';
-    if(apBad.length){
-      h+='<div style="background:var(--card2);border-radius:14px;padding:12px 14px;margin-top:12px">';
-      h+='<div style="font-size:13px;font-weight:700;margin-bottom:4px">Не распознано: '+apBad.length+'</div>';
-      h+='<div style="font-size:11px;color:var(--sub);line-height:1.4;margin-bottom:8px">Сумма или валюта не понятны. Добавьте их вручную и нажмите «Убрать».</div>';
-      apBad.slice(0,10).forEach(function(b){
-        h+='<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><div style="flex:1;min-width:0;font-size:11px;white-space:pre-wrap;word-break:break-word">'+esc(b.text)+'</div>';
-        h+='<button class="minib" onclick="apSkip('+(+b.n)+')">Убрать</button></div>';
-      });
-      h+='</div>';
-    }
-    h+='<div class="row" style="margin-top:12px;gap:8px">';
-    h+='<button class="btn" style="'+BTN_GRAY+';flex:1" onclick="apPoll(true)"'+(apBusy?' disabled':'')+'>Проверить сейчас</button>';
-    h+='<button class="btn" style="'+BTN_GRAY+';flex:1" onclick="apDisconnect()">Отключить</button></div>';
-  }
-  if(apErr)h+='<div style="font-size:12px;color:var(--amber);margin-top:10px;line-height:1.4">'+esc(apErr)+'</div>';
-  h+=msgH(apMsg);
-  h+='</div>';
-  return h;
-}
 function msgH(m){return m?'<div style="font-size:12px;color:var(--sub);margin-top:10px;line-height:1.4">'+esc(m)+'</div>':''}
 var BTN_BLUE='background:var(--blue);color:#fff;width:100%;padding:12px;border-radius:14px;font-size:14px';
 var BTN_GRAY='background:var(--btn2);color:#fff;width:100%;padding:11px;border-radius:14px;font-size:13px';
@@ -2922,9 +2686,6 @@ function setH(){
     h+='</div>';
   }
   h+='</div>';
-
-  // Apple Pay via iPhone Shortcuts
-  h+=apCardH();
 
   // CSV import
   h+=csvCardH();

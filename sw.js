@@ -1,5 +1,5 @@
 // Офлайн-кэш для «Мій Бюджет». Данные приложения живут в localStorage, здесь только файлы страницы.
-var CACHE = 'budget-v3d';
+var CACHE = 'budget-v3e';
 var FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
